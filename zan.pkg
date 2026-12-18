@@ -4,3 +4,4 @@ version = "0.1.0"
 description = "Cross-platform LAN service discovery (mDNS/DNS-SD RFC 6762/6763 and SSDP/UPnP) for Zan"
 author = "Zan Standard Library Team"
 license = "MIT"
+capabilities = ["Native"]
