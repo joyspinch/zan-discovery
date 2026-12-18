@@ -1,0 +1,7 @@
+{
+  "discovery_core": {
+    "arc": true,
+    "out": "tests/conformance/discovery_core.out",
+    "src": "tests/conformance/discovery_core.zan"
+  }
+}
