@@ -6,13 +6,14 @@ using Zan.Discovery.Ssdp;
 namespace Zan.Discovery;
 
 // 局域网服务发现客户端，统一封装 mDNS/DNS-SD 与 SSDP/UPnP。
+[ThreadSafe]
 public class LanDiscoveryClient {
     public const string MdnsGroupIp = "224.0.0.251";
     public const int MdnsPort = 5353;
     public const string SsdpGroupIp = "239.255.255.250";
     public const int SsdpPort = 1900;
 
-    private IDiscoveryTransport transport;
+    private readonly IDiscoveryTransport transport;
 
     public LanDiscoveryClient(IDiscoveryTransport transport = null) {
         this.transport = transport != null ? transport : new UdpDiscoveryTransport();
