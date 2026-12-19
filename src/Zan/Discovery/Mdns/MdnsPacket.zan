@@ -147,9 +147,7 @@ public class MdnsPacket {
                     int segLen = packet[p] & 255;
                     p = p + 1;
                     if (segLen == 0 || p + segLen > end) { break; }
-                    byte[] seg = new byte[segLen];
-                    NativeMemory.Copy((nint)seg, (nint)packet + p, segLen);
-                    string kv = Encoding.UTF8.GetString(seg);
+                    string kv = Encoding.GetString(packet, p, segLen);
                     int eq = kv.IndexOf("=");
                     if (eq > 0) {
                         rec.TxtRecords[kv.Substring(0, eq)] = kv.Substring(eq + 1);
@@ -223,9 +221,7 @@ public class MdnsPacket {
             int addLen = (sb.Length > 0 ? 1 : 0) + len;
             if (sb.Length + addLen > MdnsPacket.MaxNameLength) { break; }
             if (sb.Length > 0) { sb.Append("."); }
-            byte[] seg = new byte[len];
-            NativeMemory.Copy((nint)seg, (nint)pkt + pos, len);
-            sb.Append(Encoding.UTF8.GetString(seg));
+            sb.Append(Encoding.GetString(pkt, pos, len));
             pos = pos + len;
             if (!jumped) { nextPos = pos; }
         }
