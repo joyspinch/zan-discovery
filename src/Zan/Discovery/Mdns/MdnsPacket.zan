@@ -59,7 +59,7 @@ public class MdnsPacket {
         // 3. TXT: key=val pairs
         List<byte> txtRdata = new List<byte>();
         if (txtRecords != null && txtRecords.Count > 0) {
-            foreach (string k in txtRecords.Keys) {
+            foreach (string k in txtRecords) {
                 string kv = k + "=" + txtRecords[k];
                 byte[] kvBytes = Encoding.UTF8.GetBytes(kv);
                 int n = kvBytes.Length > 255 ? 255 : kvBytes.Length;

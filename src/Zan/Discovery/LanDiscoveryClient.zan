@@ -81,7 +81,7 @@ public class LanDiscoveryClient {
             } else if (r.RecordType == MdnsRecord.TypeA) {
                 ip = r.IpAddress;
             } else if (r.RecordType == MdnsRecord.TypeTxt) {
-                foreach (string k in r.TxtRecords.Keys) {
+                foreach (string k in r.TxtRecords) {
                     txt[k] = r.TxtRecords[k];
                 }
             }
