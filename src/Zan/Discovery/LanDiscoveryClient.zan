@@ -1,11 +1,12 @@
 using System.Collections.Generic;
+using System.Net;
 using System.Threading;
 using Zan.Discovery.Mdns;
 using Zan.Discovery.Ssdp;
 
 namespace Zan.Discovery;
 
-// 局域网服务发现客户端，统一封装 mDNS/DNS-SD 与 SSDP/UPnP。
+// 局域网服务发现客户端（单层扁平封装 mDNS/DNS-SD 与 SSDP/UPnP：默认直连 UdpSocket 组播，支持无网络内存仿真）。
 [ThreadSafe]
 public class LanDiscoveryClient {
     public const string MdnsGroupIp = "224.0.0.251";
@@ -13,18 +14,90 @@ public class LanDiscoveryClient {
     public const string SsdpGroupIp = "239.255.255.250";
     public const int SsdpPort = 1900;
 
-    private readonly IDiscoveryTransport transport;
+    private readonly bool simulated;
+    private readonly object sync = new object();
+    private Dict<string, List<byte[]>> simResponses;
+    private int simQueryCount;
 
-    public LanDiscoveryClient(IDiscoveryTransport transport = null) {
-        this.transport = transport != null ? transport : new UdpDiscoveryTransport();
+    public LanDiscoveryClient(bool simulated = false) {
+        this.simulated = simulated;
+        if (simulated) {
+            this.simResponses = new Dict<string, List<byte[]>>();
+            this.simQueryCount = 0;
+        }
     }
 
-    public string TransportName { get { return this.transport.TransportName(); } }
+    public static LanDiscoveryClient CreateSimulated() {
+        return new LanDiscoveryClient(true);
+    }
+
+    public string TransportName {
+        get {
+            if (this.simulated) { return "Mock.Discovery"; }
+#if MACOS
+            return "macOS.UDP.Multicast";
+#elif IOS
+            return "iOS.UDP.Multicast";
+#elif ANDROID
+            return "Android.UDP.Multicast";
+#elif OHOS
+            return "OHOS.UDP.Multicast";
+#elif LINUX
+            return "Linux.UDP.Multicast";
+#elif WINDOWS
+            return "Windows.WinSock2.UDP";
+#else
+            return "Unsupported.Discovery";
+#endif
+        }
+    }
+
+    public int QueryCount {
+        get {
+            if (!this.simulated) { return 0; }
+            lock (this.sync) { return this.simQueryCount; }
+        }
+    }
+
+    public void RegisterResponse(string groupIp, int port, byte[] packet) {
+        if (!this.simulated || packet == null) { return; }
+        string key = groupIp + ":" + port.ToString();
+        lock (this.sync) {
+            if (!this.simResponses.ContainsKey(key)) {
+                this.simResponses[key] = new List<byte[]>();
+            }
+            this.simResponses[key].Add(packet);
+        }
+    }
+
+    private List<byte[]> QueryMulticast(string groupIp, int port, byte[] request, int timeoutMs) {
+        if (this.simulated) {
+            string key = groupIp + ":" + port.ToString();
+            List<byte[]> outList = new List<byte[]>();
+            lock (this.sync) {
+                this.simQueryCount = this.simQueryCount + 1;
+                if (this.simResponses.ContainsKey(key)) {
+                    List<byte[]> list = this.simResponses[key];
+                    for (int i = 0; i < list.Count; i = i + 1) { outList.Add(list[i]); }
+                }
+            }
+            return outList;
+        }
+        if (groupIp == null || groupIp.Length == 0 || port <= 0 || request == null || request.Length == 0) {
+            return new List<byte[]>();
+        }
+        UdpSocket sock = new UdpSocket();
+        try {
+            return sock.QueryMany(groupIp, port, request, timeoutMs, 1024, 4096);
+        } finally {
+            sock.Dispose();
+        }
+    }
 
     public List<DiscoveredService> DiscoverMdns(string serviceType, int timeoutMs = 1500) {
         List<DiscoveredService> result = new List<DiscoveredService>();
         byte[] query = MdnsPacket.BuildPtrQuery(serviceType);
-        List<byte[]> responses = this.transport.QueryMulticast(LanDiscoveryClient.MdnsGroupIp, LanDiscoveryClient.MdnsPort, query, timeoutMs);
+        List<byte[]> responses = this.QueryMulticast(LanDiscoveryClient.MdnsGroupIp, LanDiscoveryClient.MdnsPort, query, timeoutMs);
         for (int i = 0; i < responses.Count; i = i + 1) {
             List<MdnsRecord> recs = MdnsPacket.ParseResponse(responses[i]);
             DiscoveredService svc = LanDiscoveryClient.AssembleMdnsService(serviceType, recs);
@@ -37,7 +110,7 @@ public class LanDiscoveryClient {
         List<DiscoveredService> result = new List<DiscoveredService>();
         int mx = timeoutMs >= 1000 ? (timeoutMs / 1000) : 1;
         byte[] query = SsdpPacket.BuildMSearchBytes(searchTarget, mx);
-        List<byte[]> responses = this.transport.QueryMulticast(LanDiscoveryClient.SsdpGroupIp, LanDiscoveryClient.SsdpPort, query, timeoutMs);
+        List<byte[]> responses = this.QueryMulticast(LanDiscoveryClient.SsdpGroupIp, LanDiscoveryClient.SsdpPort, query, timeoutMs);
         for (int i = 0; i < responses.Count; i = i + 1) {
             SsdpMessage msg = SsdpPacket.ParseBytes(responses[i]);
             if (msg != null && (msg.Location.Length > 0 || msg.Usn.Length > 0)) {
