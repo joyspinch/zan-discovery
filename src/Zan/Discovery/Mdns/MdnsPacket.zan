@@ -108,7 +108,7 @@ public class MdnsPacket {
         for (int q = 0; q < qdCount; q = q + 1) {
             int nextPos = 0;
             MdnsPacket.ReadName(packet, pos, out nextPos);
-            if (nextPos <= pos || nextPos + 4 > packet.Length) { return records; }
+            if (nextPos <= pos || nextPos > packet.Length || 4 > packet.Length - nextPos) { return records; }
             pos = nextPos + 4;
         }
 
@@ -116,15 +116,15 @@ public class MdnsPacket {
             if (pos >= packet.Length) { break; }
             int afterName = 0;
             string name = MdnsPacket.ReadName(packet, pos, out afterName);
-            if (afterName <= pos) { break; }
+            if (afterName <= pos || afterName > packet.Length) { break; }
             pos = afterName;
-            if (pos + 10 > packet.Length) { break; }
+            if (10 > packet.Length - pos) { break; }
 
             int rtype = MdnsPacket.ReadU16(packet, pos);
             int ttl = MdnsPacket.ReadI32(packet, pos + 4);
             int rdlen = MdnsPacket.ReadU16(packet, pos + 8);
             pos = pos + 10;
-            if (pos + rdlen > packet.Length) { break; }
+            if (rdlen > packet.Length - pos) { break; }
 
             MdnsRecord rec = new MdnsRecord(name, rtype, ttl);
             if (rtype == MdnsRecord.TypePtr) {
@@ -146,7 +146,7 @@ public class MdnsPacket {
                 while (p < end && txtCount < MdnsPacket.MaxTxtEntries) {
                     int segLen = packet[p] & 255;
                     p = p + 1;
-                    if (segLen == 0 || p + segLen > end) { break; }
+                    if (segLen == 0 || segLen > end - p) { break; }
                     string kv = Encoding.GetString(packet, p, segLen);
                     int eq = kv.IndexOf("=");
                     if (eq > 0) {
@@ -217,9 +217,9 @@ public class MdnsPacket {
             // Reject reserved DNS label compression bits (01 / 10) and > 63 byte labels.
             if ((len & 0xC0) != 0 || len > 63) { break; }
             pos = pos + 1;
-            if (pos + len > pkt.Length) { break; }
+            if (len > pkt.Length - pos) { break; }
             int addLen = (sb.Length > 0 ? 1 : 0) + len;
-            if (sb.Length + addLen > MdnsPacket.MaxNameLength) { break; }
+            if (addLen > MdnsPacket.MaxNameLength - sb.Length) { break; }
             if (sb.Length > 0) { sb.Append("."); }
             sb.Append(Encoding.GetString(pkt, pos, len));
             pos = pos + len;
