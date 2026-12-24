@@ -63,10 +63,12 @@ public class LanDiscoveryClient {
         if (!this.simulated || packet == null) { return; }
         string key = groupIp + ":" + port.ToString();
         lock (this.sync) {
-            if (!this.simResponses.ContainsKey(key)) {
-                this.simResponses[key] = new List<byte[]>();
+            List<byte[]> bucket = null;
+            if (!this.simResponses.TryGetValue(key, out bucket)) {
+                bucket = new List<byte[]>();
+                this.simResponses[key] = bucket;
             }
-            this.simResponses[key].Add(packet);
+            bucket.Add(packet);
         }
     }
 
@@ -76,8 +78,8 @@ public class LanDiscoveryClient {
             List<byte[]> outList = new List<byte[]>();
             lock (this.sync) {
                 this.simQueryCount = this.simQueryCount + 1;
-                if (this.simResponses.ContainsKey(key)) {
-                    List<byte[]> list = this.simResponses[key];
+                List<byte[]> list = null;
+                if (this.simResponses.TryGetValue(key, out list)) {
                     for (int i = 0; i < list.Count; i = i + 1) { outList.Add(list[i]); }
                 }
             }
