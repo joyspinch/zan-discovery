@@ -144,26 +144,41 @@ public class LanDiscoveryClient {
         string host = "";
         string ip = "";
         int port = 0;
-        Dict<string, string> txt = new Dict<string, string>();
-        for (int i = 0; i < recs.Count; i = i + 1) {
+        Dict<string, string> firstTxt = null;
+        Dict<string, string> mergedTxt = null;
+        int cnt = recs.Count;
+        for (int i = 0; i < cnt; i = i + 1) {
             MdnsRecord r = recs[i];
-            if (r.RecordType == MdnsRecord.TypePtr && instance.Length == 0) {
+            int rt = r.RecordType;
+            if (rt == MdnsRecord.TypePtr && instance.Length == 0) {
                 instance = r.Target;
-            } else if (r.RecordType == MdnsRecord.TypeSrv) {
+            } else if (rt == MdnsRecord.TypeSrv) {
                 if (instance.Length == 0) { instance = r.Name; }
                 host = r.Target;
                 port = r.Port;
-            } else if (r.RecordType == MdnsRecord.TypeA) {
+            } else if (rt == MdnsRecord.TypeA) {
                 ip = r.IpAddress;
-            } else if (r.RecordType == MdnsRecord.TypeTxt) {
-                foreach (string k in r.TxtRecords) {
-                    txt[k] = r.TxtRecords[k];
+            } else if (rt == MdnsRecord.TypeTxt && r.TxtRecords != null && r.TxtRecords.Count > 0) {
+                if (firstTxt == null) {
+                    firstTxt = r.TxtRecords;
+                } else {
+                    if (mergedTxt == null) {
+                        mergedTxt = new Dict<string, string>();
+                        foreach (string fk in firstTxt) { mergedTxt[fk] = firstTxt[fk]; }
+                    }
+                    foreach (string k in r.TxtRecords) {
+                        mergedTxt[k] = r.TxtRecords[k];
+                    }
                 }
             }
         }
         if (instance.Length == 0 && host.Length == 0 && ip.Length == 0) { return null; }
         DiscoveredService svc = new DiscoveredService("mdns", instance, serviceType, ip.Length > 0 ? ip : host, port);
-        svc.TxtRecords = txt;
+        if (mergedTxt != null) {
+            svc.TxtRecords = mergedTxt;
+        } else if (firstTxt != null) {
+            svc.TxtRecords = firstTxt;
+        }
         return svc;
     }
 }

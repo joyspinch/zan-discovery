@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Text;
 
@@ -10,7 +11,20 @@ public class SsdpPacket {
 
     private static string SanitizeHeaderValue(string val) {
         if (val == null || val.Length == 0) { return ""; }
-        return val.Replace("\r", "").Replace("\n", "");
+        int n = val.Length;
+        nint vp = (nint)val;
+        if (NativeMemory.IndexOfAny(vp, n, (byte)13, (byte)10) < 0) { return val; }
+        StringBuilder sb = new StringBuilder(n);
+        int start = 0;
+        for (int i = 0; i < n; i = i + 1) {
+            int c = (int)NativeMemory.ReadUnaligned<byte>(vp + (nint)i);
+            if (c == 13 || c == 10) {
+                if (i > start) { sb.Append(new StringView(vp + (nint)start, i - start)); }
+                start = i + 1;
+            }
+        }
+        if (n > start) { sb.Append(new StringView(vp + (nint)start, n - start)); }
+        return sb.ToString();
     }
 
     public static string BuildMSearch(string searchTarget = "ssdp:all", int mxSeconds = 2) {
@@ -20,51 +34,223 @@ public class SsdpPacket {
         if (st.Length == 0) { st = "ssdp:all"; }
         int mx = mxSeconds > 0 ? mxSeconds : 2;
         if (mx > 120) { mx = 120; }
-        return "M-SEARCH * HTTP/1.1\r\n" +
-            "HOST: 239.255.255.250:1900\r\n" +
-            "MAN: \"ssdp:discover\"\r\n" +
-            "MX: " + mx.ToString() + "\r\n" +
-            "ST: " + st + "\r\n\r\n";
+        StringBuilder sb = new StringBuilder(96 + st.Length);
+        sb.Append("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: ");
+        sb.Append(mx);
+        sb.Append("\r\nST: ");
+        sb.Append(st);
+        sb.Append("\r\n\r\n");
+        return sb.ToString();
     }
 
     public static byte[] BuildMSearchBytes(string searchTarget = "ssdp:all", int mxSeconds = 2) {
-        return Encoding.UTF8.GetBytes(SsdpPacket.BuildMSearch(searchTarget, mxSeconds));
+        string st = (searchTarget != null && searchTarget.Length > 0)
+            ? SsdpPacket.SanitizeHeaderValue(searchTarget)
+            : "ssdp:all";
+        if (st.Length == 0) { st = "ssdp:all"; }
+        int mx = mxSeconds > 0 ? mxSeconds : 2;
+        if (mx > 120) { mx = 120; }
+
+        string prefix = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: ";
+        string mid = "\r\nST: ";
+        int mxLen = mx >= 100 ? 3 : (mx >= 10 ? 2 : 1);
+        int totalLen = prefix.Length + mxLen + mid.Length + st.Length + 4;
+        byte[] outBuf = new byte[totalLen];
+        nint dp = (nint)outBuf;
+        int p = 0;
+        NativeMemory.Copy(dp, (nint)prefix, prefix.Length);
+        p = prefix.Length;
+        if (mx >= 100) {
+            int h = mx / 100;
+            int r = mx - h * 100;
+            int t = r / 10;
+            NativeMemory.WriteUnaligned<byte>(dp + (nint)p, (byte)(48 + h));
+            NativeMemory.WriteUnaligned<byte>(dp + (nint)(p + 1), (byte)(48 + t));
+            NativeMemory.WriteUnaligned<byte>(dp + (nint)(p + 2), (byte)(48 + (r - t * 10)));
+            p = p + 3;
+        } else if (mx >= 10) {
+            int t = mx / 10;
+            NativeMemory.WriteUnaligned<byte>(dp + (nint)p, (byte)(48 + t));
+            NativeMemory.WriteUnaligned<byte>(dp + (nint)(p + 1), (byte)(48 + (mx - t * 10)));
+            p = p + 2;
+        } else {
+            NativeMemory.WriteUnaligned<byte>(dp + (nint)p, (byte)(48 + mx));
+            p = p + 1;
+        }
+        NativeMemory.Copy(dp + (nint)p, (nint)mid, mid.Length);
+        p = p + mid.Length;
+        NativeMemory.Copy(dp + (nint)p, (nint)st, st.Length);
+        p = p + st.Length;
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)p, (byte)13);
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)(p + 1), (byte)10);
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)(p + 2), (byte)13);
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)(p + 3), (byte)10);
+        return outBuf;
     }
 
     public static string BuildResponse(string searchTarget, string usn, string location, string server = "Zan/1.0 UPnP/1.1", int maxAgeSeconds = 1800) {
         int age = maxAgeSeconds >= 0 ? maxAgeSeconds : 0;
-        return "HTTP/1.1 200 OK\r\n" +
-            "CACHE-CONTROL: max-age=" + age.ToString() + "\r\n" +
-            "EXT:\r\n" +
-            "LOCATION: " + SsdpPacket.SanitizeHeaderValue(location) + "\r\n" +
-            "SERVER: " + SsdpPacket.SanitizeHeaderValue(server) + "\r\n" +
-            "ST: " + SsdpPacket.SanitizeHeaderValue(searchTarget) + "\r\n" +
-            "USN: " + SsdpPacket.SanitizeHeaderValue(usn) + "\r\n\r\n";
+        string sLoc = SsdpPacket.SanitizeHeaderValue(location);
+        string sSrv = SsdpPacket.SanitizeHeaderValue(server);
+        string sSt = SsdpPacket.SanitizeHeaderValue(searchTarget);
+        string sUsn = SsdpPacket.SanitizeHeaderValue(usn);
+        StringBuilder sb = new StringBuilder(96 + sLoc.Length + sSrv.Length + sSt.Length + sUsn.Length);
+        sb.Append("HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=");
+        sb.Append(age);
+        sb.Append("\r\nEXT:\r\nLOCATION: ");
+        sb.Append(sLoc);
+        sb.Append("\r\nSERVER: ");
+        sb.Append(sSrv);
+        sb.Append("\r\nST: ");
+        sb.Append(sSt);
+        sb.Append("\r\nUSN: ");
+        sb.Append(sUsn);
+        sb.Append("\r\n\r\n");
+        return sb.ToString();
     }
 
     public static SsdpMessage ParseBytes(byte[] raw) {
         if (raw == null || raw.Length == 0 || raw.Length > SsdpPacket.MaxMessageBytes) { return null; }
-        return SsdpPacket.Parse(Encoding.UTF8.GetString(raw));
+        return SsdpPacket.ParseCore((nint)raw, raw.Length);
     }
 
     public static SsdpMessage Parse(string raw) {
         if (raw == null || raw.Length == 0 || raw.Length > SsdpPacket.MaxMessageBytes) { return null; }
-        List<string> lines = raw.Split("\n");
-        if (lines.Count == 0) { return null; }
-        string first = lines[0].Trim();
+        return SsdpPacket.ParseCore((nint)raw, raw.Length);
+    }
+
+    private static bool AsciiEqLower(nint rp, int off, int len, string lowerLit) {
+        if (len != lowerLit.Length) { return false; }
+        nint lp = (nint)lowerLit;
+        for (int i = 0; i < len; i = i + 1) {
+            int b = (int)NativeMemory.ReadUnaligned<byte>(rp + (nint)(off + i));
+            if (b >= 65 && b <= 90) { b = b + 32; }
+            if (b != (int)NativeMemory.ReadUnaligned<byte>(lp + (nint)i)) { return false; }
+        }
+        return true;
+    }
+
+    private static string InternOrLowerHeaderKey(nint rp, int off, int len) {
+        if (len == 2) {
+            int c0 = (int)NativeMemory.ReadUnaligned<byte>(rp + (nint)off) | 32;
+            int c1 = (int)NativeMemory.ReadUnaligned<byte>(rp + (nint)(off + 1)) | 32;
+            if (c0 == 115 && c1 == 116) { return "st"; }
+            if (c0 == 110 && c1 == 116) { return "nt"; }
+            if (c0 == 109 && c1 == 120) { return "mx"; }
+        } else if (len == 3) {
+            if (SsdpPacket.AsciiEqLower(rp, off, 3, "usn")) { return "usn"; }
+            if (SsdpPacket.AsciiEqLower(rp, off, 3, "ext")) { return "ext"; }
+            if (SsdpPacket.AsciiEqLower(rp, off, 3, "man")) { return "man"; }
+            if (SsdpPacket.AsciiEqLower(rp, off, 3, "nts")) { return "nts"; }
+        } else if (len == 4) {
+            if (SsdpPacket.AsciiEqLower(rp, off, 4, "host")) { return "host"; }
+        } else if (len == 6) {
+            if (SsdpPacket.AsciiEqLower(rp, off, 6, "server")) { return "server"; }
+        } else if (len == 8) {
+            if (SsdpPacket.AsciiEqLower(rp, off, 8, "location")) { return "location"; }
+        } else if (len == 13) {
+            if (SsdpPacket.AsciiEqLower(rp, off, 13, "cache-control")) { return "cache-control"; }
+        }
+        byte[] tmp = new byte[len];
+        nint tp = (nint)tmp;
+        for (int i = 0; i < len; i = i + 1) {
+            int b = (int)NativeMemory.ReadUnaligned<byte>(rp + (nint)(off + i));
+            if (b >= 65 && b <= 90) { b = b + 32; }
+            NativeMemory.WriteUnaligned<byte>(tp + (nint)i, (byte)b);
+        }
+        return NativeMemory.GetString(tp, 0, len);
+    }
+
+    private static int ParseMaxAge(nint rp, int off, int len) {
+        if (len < 8) { return -1; }
+        int limit = off + len - 8;
+        for (int i = off; i <= limit; i = i + 1) {
+            int b0 = (int)NativeMemory.ReadUnaligned<byte>(rp + (nint)i);
+            if ((b0 | 32) == 109 && SsdpPacket.AsciiEqLower(rp, i, 8, "max-age=")) {
+                int p = i + 8;
+                int end = off + len;
+                while (p < end && (int)NativeMemory.ReadUnaligned<byte>(rp + (nint)p) <= 32) { p = p + 1; }
+                while (end > p && (int)NativeMemory.ReadUnaligned<byte>(rp + (nint)(end - 1)) <= 32) { end = end - 1; }
+                if (p >= end) { return 0; }
+                int val = 0;
+                bool neg = false;
+                if ((int)NativeMemory.ReadUnaligned<byte>(rp + (nint)p) == 45) {
+                    neg = true;
+                    p = p + 1;
+                }
+                if (p >= end) { return 0; }
+                for (int k = p; k < end; k = k + 1) {
+                    int d = (int)NativeMemory.ReadUnaligned<byte>(rp + (nint)k) - 48;
+                    if (d < 0 || d > 9) { return 0; }
+                    val = val * 10 + d;
+                }
+                return neg ? -val : val;
+            }
+        }
+        return -1;
+    }
+
+    private static SsdpMessage ParseCore(nint rp, int n) {
+        int nl = NativeMemory.IndexOf(rp, n, (byte)10);
+        int firstEnd = nl >= 0 ? nl : n;
+        int fs = 0;
+        int fe = firstEnd;
+        while (fs < fe && (int)NativeMemory.ReadUnaligned<byte>(rp + (nint)fs) <= 32) { fs = fs + 1; }
+        while (fe > fs && (int)NativeMemory.ReadUnaligned<byte>(rp + (nint)(fe - 1)) <= 32) { fe = fe - 1; }
+        int flen = fe - fs;
+
         string msgType = "RESPONSE";
-        if (first.StartsWith("M-SEARCH")) { msgType = "M-SEARCH"; }
-        else if (first.StartsWith("NOTIFY")) { msgType = "NOTIFY"; }
+        if (flen >= 8
+            && NativeMemory.ReadUnaligned<byte>(rp + (nint)fs) == (byte)77
+            && NativeMemory.ReadUnaligned<byte>(rp + (nint)(fs + 1)) == (byte)45
+            && NativeMemory.ReadUnaligned<byte>(rp + (nint)(fs + 2)) == (byte)83
+            && NativeMemory.ReadUnaligned<byte>(rp + (nint)(fs + 3)) == (byte)69
+            && NativeMemory.ReadUnaligned<byte>(rp + (nint)(fs + 4)) == (byte)65
+            && NativeMemory.ReadUnaligned<byte>(rp + (nint)(fs + 5)) == (byte)82
+            && NativeMemory.ReadUnaligned<byte>(rp + (nint)(fs + 6)) == (byte)67
+            && NativeMemory.ReadUnaligned<byte>(rp + (nint)(fs + 7)) == (byte)72) {
+            msgType = "M-SEARCH";
+        } else if (flen >= 6
+            && NativeMemory.ReadUnaligned<byte>(rp + (nint)fs) == (byte)78
+            && NativeMemory.ReadUnaligned<byte>(rp + (nint)(fs + 1)) == (byte)79
+            && NativeMemory.ReadUnaligned<byte>(rp + (nint)(fs + 2)) == (byte)84
+            && NativeMemory.ReadUnaligned<byte>(rp + (nint)(fs + 3)) == (byte)73
+            && NativeMemory.ReadUnaligned<byte>(rp + (nint)(fs + 4)) == (byte)70
+            && NativeMemory.ReadUnaligned<byte>(rp + (nint)(fs + 5)) == (byte)89) {
+            msgType = "NOTIFY";
+        }
 
         SsdpMessage msg = new SsdpMessage(msgType);
+        if (nl < 0) { return msg; }
+
+        int pos = nl + 1;
         int headerCount = 0;
-        for (int i = 1; i < lines.Count && headerCount < SsdpPacket.MaxHeaders; i = i + 1) {
-            string line = lines[i].Trim();
-            if (line.Length == 0) { continue; }
-            int colon = line.IndexOf(":");
-            if (colon <= 0) { continue; }
-            string key = line.Substring(0, colon).Trim().ToLower();
-            string val = line.Substring(colon + 1).Trim();
+        while (pos < n && headerCount < SsdpPacket.MaxHeaders) {
+            int relNl = NativeMemory.IndexOf(rp + (nint)pos, n - pos, (byte)10);
+            int lineEnd = relNl >= 0 ? (pos + relNl) : n;
+            int ls = pos;
+            int le = lineEnd;
+            pos = relNl >= 0 ? (lineEnd + 1) : n;
+
+            while (ls < le && (int)NativeMemory.ReadUnaligned<byte>(rp + (nint)ls) <= 32) { ls = ls + 1; }
+            while (le > ls && (int)NativeMemory.ReadUnaligned<byte>(rp + (nint)(le - 1)) <= 32) { le = le - 1; }
+            if (ls >= le) { continue; }
+
+            int relColon = NativeMemory.IndexOf(rp + (nint)ls, le - ls, (byte)58);
+            if (relColon <= 0) { continue; }
+
+            int ks = ls;
+            int ke = ls + relColon;
+            while (ke > ks && (int)NativeMemory.ReadUnaligned<byte>(rp + (nint)(ke - 1)) <= 32) { ke = ke - 1; }
+            int klen = ke - ks;
+            string key = klen > 0 ? SsdpPacket.InternOrLowerHeaderKey(rp, ks, klen) : "";
+
+            int vs = ls + relColon + 1;
+            int ve = le;
+            while (vs < ve && (int)NativeMemory.ReadUnaligned<byte>(rp + (nint)vs) <= 32) { vs = vs + 1; }
+            int vlen = ve - vs;
+            string val = vlen > 0 ? NativeMemory.GetString(rp, vs, vlen) : "";
+
             msg.Headers[key] = val;
             headerCount = headerCount + 1;
             if (key == "st" || key == "nt") { msg.SearchTarget = val; }
@@ -72,12 +258,8 @@ public class SsdpPacket {
             else if (key == "usn") { msg.Usn = val; }
             else if (key == "server") { msg.Server = val; }
             else if (key == "cache-control") {
-                int idx = val.ToLower().IndexOf("max-age=");
-                if (idx >= 0) {
-                    int parsed = 0;
-                    int.TryParse(val.Substring(idx + 8).Trim(), out parsed);
-                    msg.MaxAgeSeconds = parsed;
-                }
+                int parsed = SsdpPacket.ParseMaxAge(rp, vs, vlen);
+                if (parsed >= 0) { msg.MaxAgeSeconds = parsed; }
             }
         }
         return msg;

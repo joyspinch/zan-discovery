@@ -8,19 +8,15 @@ namespace Zan.Discovery.Mdns;
 public class MdnsPacket {
     // 构造标准 mDNS PTR 查询报文（如 "_http._tcp.local"）。
     public static byte[] BuildPtrQuery(string serviceType) {
-        List<byte> buf = new List<byte>();
+        int nameLen = MdnsPacket.CalcNameLen(serviceType);
+        byte[] buf = new byte[12 + nameLen + 4];
+        nint dp = (nint)buf;
         // 12-byte DNS header: ID=0, Flags=0, QDCOUNT=1, AN=0, NS=0, AR=0
-        MdnsPacket.WriteU16(buf, 0);
-        MdnsPacket.WriteU16(buf, 0);
-        MdnsPacket.WriteU16(buf, 1);
-        MdnsPacket.WriteU16(buf, 0);
-        MdnsPacket.WriteU16(buf, 0);
-        MdnsPacket.WriteU16(buf, 0);
-
-        MdnsPacket.WriteName(buf, serviceType);
-        MdnsPacket.WriteU16(buf, MdnsRecord.TypePtr); // QTYPE = PTR (12)
-        MdnsPacket.WriteU16(buf, 1);                  // QCLASS = IN (1)
-        return MdnsPacket.ToArray(buf);
+        MdnsPacket.WriteU16At(dp, 4, 1);
+        int pos = MdnsPacket.WriteNameAt(dp, 12, serviceType);
+        MdnsPacket.WriteU16At(dp, pos, MdnsRecord.TypePtr); // QTYPE = PTR (12)
+        MdnsPacket.WriteU16At(dp, pos + 2, 1);              // QCLASS = IN (1)
+        return buf;
     }
 
     // 构造完整的 DNS-SD 服务应答包（PTR + SRV + TXT + A 四条记录）。
@@ -32,56 +28,88 @@ public class MdnsPacket {
         int port,
         Dict<string, string> txtRecords = null,
         int ttl = 120) {
-        List<byte> buf = new List<byte>();
-        // DNS response header: Flags=0x8400 (QR=1, AA=1), ANCOUNT=4
-        MdnsPacket.WriteU16(buf, 0);
-        MdnsPacket.WriteU16(buf, 0x8400);
-        MdnsPacket.WriteU16(buf, 0);
-        MdnsPacket.WriteU16(buf, 4);
-        MdnsPacket.WriteU16(buf, 0);
-        MdnsPacket.WriteU16(buf, 0);
-
         string fullInstance = instanceName + "." + serviceType;
+        int svcLen = MdnsPacket.CalcNameLen(serviceType);
+        int fullLen = MdnsPacket.CalcNameLen(fullInstance);
+        int hostLen = MdnsPacket.CalcNameLen(hostName);
 
-        // 1. PTR: serviceType -> fullInstance
-        List<byte> ptrRdata = new List<byte>();
-        MdnsPacket.WriteName(ptrRdata, fullInstance);
-        MdnsPacket.WriteResourceRecord(buf, serviceType, MdnsRecord.TypePtr, ttl, ptrRdata);
-
-        // 2. SRV: fullInstance -> priority=0, weight=0, port, hostName
-        List<byte> srvRdata = new List<byte>();
-        MdnsPacket.WriteU16(srvRdata, 0);
-        MdnsPacket.WriteU16(srvRdata, 0);
-        MdnsPacket.WriteU16(srvRdata, port);
-        MdnsPacket.WriteName(srvRdata, hostName);
-        MdnsPacket.WriteResourceRecord(buf, fullInstance, MdnsRecord.TypeSrv, ttl, srvRdata);
-
-        // 3. TXT: key=val pairs
-        List<byte> txtRdata = new List<byte>();
+        int ptrRdataLen = fullLen;
+        int srvRdataLen = 6 + hostLen;
+        int txtRdataLen = 0;
         if (txtRecords != null && txtRecords.Count > 0) {
             foreach (string k in txtRecords) {
-                string kv = k + "=" + txtRecords[k];
-                byte[] kvBytes = Encoding.UTF8.GetBytes(kv);
-                int n = kvBytes.Length > 255 ? 255 : kvBytes.Length;
-                txtRdata.Add((byte)n);
-                for (int i = 0; i < n; i = i + 1) { txtRdata.Add(kvBytes[i]); }
+                string v = txtRecords[k];
+                int kvLen = (k != null ? k.Length : 0) + 1 + (v != null ? v.Length : 0);
+                if (kvLen > 255) { kvLen = 255; }
+                txtRdataLen = txtRdataLen + 1 + kvLen;
             }
         } else {
-            txtRdata.Add((byte)0);
+            txtRdataLen = 1;
         }
-        MdnsPacket.WriteResourceRecord(buf, fullInstance, MdnsRecord.TypeTxt, ttl, txtRdata);
+        int aRdataLen = 4;
+
+        int totalLen = 12
+            + (svcLen + 10 + ptrRdataLen)
+            + (fullLen + 10 + srvRdataLen)
+            + (fullLen + 10 + txtRdataLen)
+            + (hostLen + 10 + aRdataLen);
+
+        byte[] buf = new byte[totalLen];
+        nint dp = (nint)buf;
+
+        // DNS response header: Flags=0x8400 (QR=1, AA=1), ANCOUNT=4
+        MdnsPacket.WriteU16At(dp, 2, 0x8400);
+        MdnsPacket.WriteU16At(dp, 6, 4);
+        int pos = 12;
+
+        // 1. PTR: serviceType -> fullInstance
+        pos = MdnsPacket.WriteRrHeaderAt(dp, pos, serviceType, MdnsRecord.TypePtr, ttl, ptrRdataLen);
+        pos = MdnsPacket.WriteNameAt(dp, pos, fullInstance);
+
+        // 2. SRV: fullInstance -> priority=0, weight=0, port, hostName
+        pos = MdnsPacket.WriteRrHeaderAt(dp, pos, fullInstance, MdnsRecord.TypeSrv, ttl, srvRdataLen);
+        MdnsPacket.WriteU16At(dp, pos, 0);
+        MdnsPacket.WriteU16At(dp, pos + 2, 0);
+        MdnsPacket.WriteU16At(dp, pos + 4, port);
+        pos = MdnsPacket.WriteNameAt(dp, pos + 6, hostName);
+
+        // 3. TXT: key=val pairs
+        pos = MdnsPacket.WriteRrHeaderAt(dp, pos, fullInstance, MdnsRecord.TypeTxt, ttl, txtRdataLen);
+        if (txtRecords != null && txtRecords.Count > 0) {
+            foreach (string k in txtRecords) {
+                string v = txtRecords[k];
+                int kLen = k != null ? k.Length : 0;
+                int vLen = v != null ? v.Length : 0;
+                int kvLen = kLen + 1 + vLen;
+                if (kvLen > 255) { kvLen = 255; }
+                NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)kvLen);
+                pos = pos + 1;
+                int kCopy = kLen < kvLen ? kLen : kvLen;
+                if (kCopy > 0) {
+                    NativeMemory.Copy(dp + (nint)pos, (nint)k, kCopy);
+                    pos = pos + kCopy;
+                }
+                int rem = kvLen - kCopy;
+                if (rem > 0) {
+                    NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)61); // '='
+                    pos = pos + 1;
+                    rem = rem - 1;
+                    int vCopy = vLen < rem ? vLen : rem;
+                    if (vCopy > 0) {
+                        NativeMemory.Copy(dp + (nint)pos, (nint)v, vCopy);
+                        pos = pos + vCopy;
+                    }
+                }
+            }
+        } else {
+            NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)0);
+            pos = pos + 1;
+        }
 
         // 4. A: hostName -> 4-byte IPv4
-        List<byte> aRdata = new List<byte>();
-        List<string> octets = ipv4 != null ? ipv4.Split(".") : new List<string>();
-        for (int i = 0; i < 4; i = i + 1) {
-            int o = 0;
-            if (i < octets.Count) { int.TryParse(octets[i], out o); }
-            aRdata.Add((byte)(o & 255));
-        }
-        MdnsPacket.WriteResourceRecord(buf, hostName, MdnsRecord.TypeA, ttl, aRdata);
-
-        return MdnsPacket.ToArray(buf);
+        pos = MdnsPacket.WriteRrHeaderAt(dp, pos, hostName, MdnsRecord.TypeA, ttl, aRdataLen);
+        MdnsPacket.WriteIpv4At(dp, pos, ipv4);
+        return buf;
     }
 
     private static const int MaxPacketBytes = 65536;
@@ -95,64 +123,67 @@ public class MdnsPacket {
         List<MdnsRecord> records = new List<MdnsRecord>();
         if (packet == null || packet.Length < 12 || packet.Length > MdnsPacket.MaxPacketBytes) { return records; }
 
-        int qdCount = MdnsPacket.ReadU16(packet, 4);
-        int anCount = MdnsPacket.ReadU16(packet, 6);
-        int nsCount = MdnsPacket.ReadU16(packet, 8);
-        int arCount = MdnsPacket.ReadU16(packet, 10);
+        int pktLen = packet.Length;
+        nint pp = (nint)packet;
+        int qdCount = MdnsPacket.ReadU16At(pp, 4);
+        int anCount = MdnsPacket.ReadU16At(pp, 6);
+        int nsCount = MdnsPacket.ReadU16At(pp, 8);
+        int arCount = MdnsPacket.ReadU16At(pp, 10);
         int totalRr = anCount + nsCount + arCount;
         if (qdCount > MdnsPacket.MaxQuestions || totalRr > MdnsPacket.MaxRecords) {
             return records;
         }
 
+        byte[] nameBuf = new byte[MdnsPacket.MaxNameLength];
+        nint nbPtr = (nint)nameBuf;
         int pos = 12;
         for (int q = 0; q < qdCount; q = q + 1) {
             int nextPos = 0;
-            MdnsPacket.ReadName(packet, pos, out nextPos);
-            if (nextPos <= pos || nextPos > packet.Length || 4 > packet.Length - nextPos) { return records; }
+            MdnsPacket.ReadNameFast(pp, pktLen, pos, nbPtr, out nextPos);
+            if (nextPos <= pos || nextPos > pktLen || 4 > pktLen - nextPos) { return records; }
             pos = nextPos + 4;
         }
 
         for (int i = 0; i < totalRr; i = i + 1) {
-            if (pos >= packet.Length) { break; }
+            if (pos >= pktLen) { break; }
             int afterName = 0;
-            string name = MdnsPacket.ReadName(packet, pos, out afterName);
-            if (afterName <= pos || afterName > packet.Length) { break; }
+            string name = MdnsPacket.ReadNameFast(pp, pktLen, pos, nbPtr, out afterName);
+            if (afterName <= pos || afterName > pktLen) { break; }
             pos = afterName;
-            if (10 > packet.Length - pos) { break; }
+            if (10 > pktLen - pos) { break; }
 
-            int rtype = MdnsPacket.ReadU16(packet, pos);
-            int ttl = MdnsPacket.ReadI32(packet, pos + 4);
-            int rdlen = MdnsPacket.ReadU16(packet, pos + 8);
+            int rtype = MdnsPacket.ReadU16At(pp, pos);
+            int ttl = MdnsPacket.ReadI32At(pp, pos + 4);
+            int rdlen = MdnsPacket.ReadU16At(pp, pos + 8);
             pos = pos + 10;
-            if (rdlen > packet.Length - pos) { break; }
+            if (rdlen > pktLen - pos) { break; }
 
             MdnsRecord rec = new MdnsRecord(name, rtype, ttl);
             if (rtype == MdnsRecord.TypePtr) {
                 int tmp = 0;
-                rec.Target = MdnsPacket.ReadName(packet, pos, out tmp);
+                rec.Target = MdnsPacket.ReadNameFast(pp, pktLen, pos, nbPtr, out tmp);
             } else if (rtype == MdnsRecord.TypeSrv && rdlen >= 6) {
-                rec.Port = MdnsPacket.ReadU16(packet, pos + 4);
+                rec.Port = MdnsPacket.ReadU16At(pp, pos + 4);
                 int tmp = 0;
-                rec.Target = MdnsPacket.ReadName(packet, pos + 6, out tmp);
+                rec.Target = MdnsPacket.ReadNameFast(pp, pktLen, pos + 6, nbPtr, out tmp);
             } else if (rtype == MdnsRecord.TypeA && rdlen == 4) {
-                rec.IpAddress = (packet[pos] & 255).ToString() + "." +
-                    (packet[pos + 1] & 255).ToString() + "." +
-                    (packet[pos + 2] & 255).ToString() + "." +
-                    (packet[pos + 3] & 255).ToString();
+                rec.IpAddress = MdnsPacket.FormatIpv4(pp, pos, nbPtr);
             } else if (rtype == MdnsRecord.TypeTxt) {
                 int p = pos;
                 int end = pos + rdlen;
                 int txtCount = 0;
                 while (p < end && txtCount < MdnsPacket.MaxTxtEntries) {
-                    int segLen = packet[p] & 255;
+                    int segLen = (int)NativeMemory.ReadUnaligned<byte>(pp + (nint)p);
                     p = p + 1;
                     if (segLen == 0 || segLen > end - p) { break; }
-                    string kv = Encoding.GetString(packet, p, segLen);
-                    int eq = kv.IndexOf("=");
+                    int eq = NativeMemory.IndexOf(pp + (nint)p, segLen, (byte)61);
                     if (eq > 0) {
-                        rec.TxtRecords[kv.Substring(0, eq)] = kv.Substring(eq + 1);
-                    } else if (kv.Length > 0) {
-                        rec.TxtRecords[kv] = "";
+                        string tk = NativeMemory.GetString(pp, p, eq);
+                        int vLen = segLen - eq - 1;
+                        string tv = vLen > 0 ? NativeMemory.GetString(pp, p + eq + 1, vLen) : "";
+                        rec.TxtRecords[tk] = tv;
+                    } else if (segLen > 0) {
+                        rec.TxtRecords[NativeMemory.GetString(pp, p, segLen)] = "";
                     }
                     txtCount = txtCount + 1;
                     p = p + segLen;
@@ -164,48 +195,148 @@ public class MdnsPacket {
         return records;
     }
 
-    private static void WriteResourceRecord(List<byte> buf, string name, int rtype, int ttl, List<byte> rdata) {
-        MdnsPacket.WriteName(buf, name);
-        MdnsPacket.WriteU16(buf, rtype);
-        MdnsPacket.WriteU16(buf, 1); // CLASS IN
-        MdnsPacket.WriteI32(buf, ttl);
-        MdnsPacket.WriteU16(buf, rdata.Count);
-        for (int i = 0; i < rdata.Count; i = i + 1) { buf.Add(rdata[i]); }
-    }
-
-    private static void WriteName(List<byte> buf, string name) {
-        if (name != null && name.Length > 0) {
-            List<string> labels = name.Split(".");
-            for (int i = 0; i < labels.Count; i = i + 1) {
-                string label = labels[i];
-                if (label.Length == 0) { continue; }
-                byte[] lb = Encoding.UTF8.GetBytes(label);
-                int n = lb.Length > 63 ? 63 : lb.Length;
-                buf.Add((byte)n);
-                for (int j = 0; j < n; j = j + 1) { buf.Add(lb[j]); }
+    private static int CalcNameLen(string name) {
+        int total = 1; // trailing root 0
+        if (name == null || name.Length == 0) { return total; }
+        int len = name.Length;
+        nint sp = (nint)name;
+        int start = 0;
+        for (int i = 0; i <= len; i = i + 1) {
+            if (i == len || NativeMemory.ReadUnaligned<byte>(sp + (nint)i) == (byte)46) {
+                int seg = i - start;
+                if (seg > 0) {
+                    if (seg > 63) { seg = 63; }
+                    total = total + 1 + seg;
+                }
+                start = i + 1;
             }
         }
-        buf.Add((byte)0);
+        return total;
     }
 
-    private static string ReadName(byte[] pkt, int startPos, out int nextPos) {
-        StringBuilder sb = new StringBuilder();
+    private static int WriteNameAt(nint dst, int pos, string name) {
+        if (name != null && name.Length > 0) {
+            int len = name.Length;
+            nint sp = (nint)name;
+            int start = 0;
+            for (int i = 0; i <= len; i = i + 1) {
+                if (i == len || NativeMemory.ReadUnaligned<byte>(sp + (nint)i) == (byte)46) {
+                    int seg = i - start;
+                    if (seg > 0) {
+                        if (seg > 63) { seg = 63; }
+                        NativeMemory.WriteUnaligned<byte>(dst + (nint)pos, (byte)seg);
+                        pos = pos + 1;
+                        NativeMemory.Copy(dst + (nint)pos, sp + (nint)start, seg);
+                        pos = pos + seg;
+                    }
+                    start = i + 1;
+                }
+            }
+        }
+        NativeMemory.WriteUnaligned<byte>(dst + (nint)pos, (byte)0);
+        return pos + 1;
+    }
+
+    private static int WriteRrHeaderAt(nint dst, int pos, string name, int rtype, int ttl, int rdlen) {
+        pos = MdnsPacket.WriteNameAt(dst, pos, name);
+        MdnsPacket.WriteU16At(dst, pos, rtype);
+        MdnsPacket.WriteU16At(dst, pos + 2, 1); // CLASS IN
+        MdnsPacket.WriteI32At(dst, pos + 4, ttl);
+        MdnsPacket.WriteU16At(dst, pos + 8, rdlen);
+        return pos + 10;
+    }
+
+    private static void WriteIpv4At(nint dst, int pos, string ipv4) {
+        int o0 = 0;
+        int o1 = 0;
+        int o2 = 0;
+        int o3 = 0;
+        if (ipv4 != null && ipv4.Length > 0) {
+            int len = ipv4.Length;
+            nint sp = (nint)ipv4;
+            int idx = 0;
+            int cur = 0;
+            bool valid = true;
+            bool hasDigit = false;
+            for (int i = 0; i <= len && idx < 4; i = i + 1) {
+                bool isEnd = (i == len) || NativeMemory.ReadUnaligned<byte>(sp + (nint)i) == (byte)46;
+                if (isEnd) {
+                    int v = (valid && hasDigit) ? (cur & 255) : 0;
+                    if (idx == 0) { o0 = v; }
+                    else if (idx == 1) { o1 = v; }
+                    else if (idx == 2) { o2 = v; }
+                    else { o3 = v; }
+                    idx = idx + 1;
+                    cur = 0;
+                    valid = true;
+                    hasDigit = false;
+                } else {
+                    int b = (int)NativeMemory.ReadUnaligned<byte>(sp + (nint)i);
+                    if (b >= 48 && b <= 57) {
+                        cur = cur * 10 + (b - 48);
+                        hasDigit = true;
+                    } else {
+                        valid = false;
+                    }
+                }
+            }
+        }
+        NativeMemory.WriteUnaligned<byte>(dst + (nint)pos, (byte)o0);
+        NativeMemory.WriteUnaligned<byte>(dst + (nint)(pos + 1), (byte)o1);
+        NativeMemory.WriteUnaligned<byte>(dst + (nint)(pos + 2), (byte)o2);
+        NativeMemory.WriteUnaligned<byte>(dst + (nint)(pos + 3), (byte)o3);
+    }
+
+    private static int AppendByteDec(nint dst, int pos, int v) {
+        if (v >= 100) {
+            int h = v / 100;
+            int r = v - h * 100;
+            int t = r / 10;
+            NativeMemory.WriteUnaligned<byte>(dst + (nint)pos, (byte)(48 + h));
+            NativeMemory.WriteUnaligned<byte>(dst + (nint)(pos + 1), (byte)(48 + t));
+            NativeMemory.WriteUnaligned<byte>(dst + (nint)(pos + 2), (byte)(48 + (r - t * 10)));
+            return pos + 3;
+        }
+        if (v >= 10) {
+            int t = v / 10;
+            NativeMemory.WriteUnaligned<byte>(dst + (nint)pos, (byte)(48 + t));
+            NativeMemory.WriteUnaligned<byte>(dst + (nint)(pos + 1), (byte)(48 + (v - t * 10)));
+            return pos + 2;
+        }
+        NativeMemory.WriteUnaligned<byte>(dst + (nint)pos, (byte)(48 + v));
+        return pos + 1;
+    }
+
+    private static string FormatIpv4(nint pp, int pos, nint scratch) {
+        int outLen = 0;
+        outLen = MdnsPacket.AppendByteDec(scratch, outLen, (int)NativeMemory.ReadUnaligned<byte>(pp + (nint)pos));
+        NativeMemory.WriteUnaligned<byte>(scratch + (nint)outLen, (byte)46);
+        outLen = MdnsPacket.AppendByteDec(scratch, outLen + 1, (int)NativeMemory.ReadUnaligned<byte>(pp + (nint)(pos + 1)));
+        NativeMemory.WriteUnaligned<byte>(scratch + (nint)outLen, (byte)46);
+        outLen = MdnsPacket.AppendByteDec(scratch, outLen + 1, (int)NativeMemory.ReadUnaligned<byte>(pp + (nint)(pos + 2)));
+        NativeMemory.WriteUnaligned<byte>(scratch + (nint)outLen, (byte)46);
+        outLen = MdnsPacket.AppendByteDec(scratch, outLen + 1, (int)NativeMemory.ReadUnaligned<byte>(pp + (nint)(pos + 3)));
+        return NativeMemory.GetString(scratch, 0, outLen);
+    }
+
+    private static string ReadNameFast(nint pp, int pktLen, int startPos, nint nbPtr, out int nextPos) {
+        int outLen = 0;
         int pos = startPos;
         bool jumped = false;
         nextPos = startPos;
         int guard = 0;
-        int maxPtr = pkt.Length;
-        while (pos >= 0 && pos < pkt.Length && guard < 64) {
+        int maxPtr = pktLen;
+        while (pos >= 0 && pos < pktLen && guard < 64) {
             guard = guard + 1;
-            int len = pkt[pos] & 255;
+            int len = (int)NativeMemory.ReadUnaligned<byte>(pp + (nint)pos);
             if (len == 0) {
                 if (!jumped) { nextPos = pos + 1; }
                 break;
             }
             if ((len & 0xC0) == 0xC0) {
-                if (pos + 1 >= pkt.Length) { break; }
-                int ptr = ((len & 0x3F) << 8) | (pkt[pos + 1] & 255);
-                if (ptr >= pkt.Length || ptr == pos || ptr >= maxPtr) { break; }
+                if (pos + 1 >= pktLen) { break; }
+                int ptr = ((len & 0x3F) << 8) | (int)NativeMemory.ReadUnaligned<byte>(pp + (nint)(pos + 1));
+                if (ptr >= pktLen || ptr == pos || ptr >= maxPtr) { break; }
                 if (!jumped) {
                     nextPos = pos + 2;
                     jumped = true;
@@ -217,40 +348,42 @@ public class MdnsPacket {
             // Reject reserved DNS label compression bits (01 / 10) and > 63 byte labels.
             if ((len & 0xC0) != 0 || len > 63) { break; }
             pos = pos + 1;
-            if (len > pkt.Length - pos) { break; }
-            int addLen = (sb.Length > 0 ? 1 : 0) + len;
-            if (addLen > MdnsPacket.MaxNameLength - sb.Length) { break; }
-            if (sb.Length > 0) { sb.Append("."); }
-            sb.Append(Encoding.GetString(pkt, pos, len));
+            if (len > pktLen - pos) { break; }
+            int addLen = (outLen > 0 ? 1 : 0) + len;
+            if (addLen > MdnsPacket.MaxNameLength - outLen) { break; }
+            if (outLen > 0) {
+                NativeMemory.WriteUnaligned<byte>(nbPtr + (nint)outLen, (byte)46);
+                outLen = outLen + 1;
+            }
+            NativeMemory.Copy(nbPtr + (nint)outLen, pp + (nint)pos, len);
+            outLen = outLen + len;
             pos = pos + len;
             if (!jumped) { nextPos = pos; }
         }
-        return sb.ToString();
+        return outLen == 0 ? "" : NativeMemory.GetString(nbPtr, 0, outLen);
     }
 
-    private static void WriteU16(List<byte> buf, int val) {
-        buf.Add((byte)((val >> 8) & 255));
-        buf.Add((byte)(val & 255));
+    private static void WriteU16At(nint dst, int pos, int val) {
+        NativeMemory.WriteUnaligned<byte>(dst + (nint)pos, (byte)((val >> 8) & 255));
+        NativeMemory.WriteUnaligned<byte>(dst + (nint)(pos + 1), (byte)(val & 255));
     }
 
-    private static void WriteI32(List<byte> buf, int val) {
-        buf.Add((byte)((val >> 24) & 255));
-        buf.Add((byte)((val >> 16) & 255));
-        buf.Add((byte)((val >> 8) & 255));
-        buf.Add((byte)(val & 255));
+    private static void WriteI32At(nint dst, int pos, int val) {
+        NativeMemory.WriteUnaligned<byte>(dst + (nint)pos, (byte)((val >> 24) & 255));
+        NativeMemory.WriteUnaligned<byte>(dst + (nint)(pos + 1), (byte)((val >> 16) & 255));
+        NativeMemory.WriteUnaligned<byte>(dst + (nint)(pos + 2), (byte)((val >> 8) & 255));
+        NativeMemory.WriteUnaligned<byte>(dst + (nint)(pos + 3), (byte)(val & 255));
     }
 
-    private static int ReadU16(byte[] pkt, int pos) {
-        return ((pkt[pos] & 255) << 8) | (pkt[pos + 1] & 255);
+    private static int ReadU16At(nint pp, int pos) {
+        return ((int)NativeMemory.ReadUnaligned<byte>(pp + (nint)pos) << 8)
+            | (int)NativeMemory.ReadUnaligned<byte>(pp + (nint)(pos + 1));
     }
 
-    private static int ReadI32(byte[] pkt, int pos) {
-        return ((pkt[pos] & 255) << 24) | ((pkt[pos + 1] & 255) << 16) | ((pkt[pos + 2] & 255) << 8) | (pkt[pos + 3] & 255);
-    }
-
-    private static byte[] ToArray(List<byte> list) {
-        byte[] arr = new byte[list.Count];
-        for (int i = 0; i < list.Count; i = i + 1) { arr[i] = list[i]; }
-        return arr;
+    private static int ReadI32At(nint pp, int pos) {
+        return ((int)NativeMemory.ReadUnaligned<byte>(pp + (nint)pos) << 24)
+            | ((int)NativeMemory.ReadUnaligned<byte>(pp + (nint)(pos + 1)) << 16)
+            | ((int)NativeMemory.ReadUnaligned<byte>(pp + (nint)(pos + 2)) << 8)
+            | (int)NativeMemory.ReadUnaligned<byte>(pp + (nint)(pos + 3));
     }
 }
