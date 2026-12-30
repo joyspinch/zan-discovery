@@ -16,7 +16,7 @@ public class LanDiscoveryClient {
 
     private readonly bool simulated;
     private readonly object sync = new object();
-    private Dict<string, List<byte[]>> simResponses;
+    private Dict<string, List<byte[]>>? simResponses;
     private int simQueryCount;
 
     public LanDiscoveryClient(bool simulated = false) {
@@ -63,8 +63,8 @@ public class LanDiscoveryClient {
         if (!this.simulated || packet == null) { return; }
         string key = groupIp + ":" + port.ToString();
         lock (this.sync) {
-            List<byte[]> bucket = null;
-            if (!this.simResponses.TryGetValue(key, out bucket)) {
+            List<byte[]> bucket;
+            if (!this.simResponses!.TryGetValue(key, out bucket)) {
                 bucket = new List<byte[]>();
                 this.simResponses[key] = bucket;
             }
@@ -78,8 +78,8 @@ public class LanDiscoveryClient {
             List<byte[]> outList = new List<byte[]>();
             lock (this.sync) {
                 this.simQueryCount = this.simQueryCount + 1;
-                List<byte[]> list = null;
-                if (this.simResponses.TryGetValue(key, out list)) {
+                List<byte[]> list;
+                if (this.simResponses!.TryGetValue(key, out list)) {
                     for (int i = 0; i < list.Count; i = i + 1) { outList.Add(list[i]); }
                 }
             }
@@ -102,7 +102,7 @@ public class LanDiscoveryClient {
         List<byte[]> responses = this.QueryMulticast(LanDiscoveryClient.MdnsGroupIp, LanDiscoveryClient.MdnsPort, query, timeoutMs);
         for (int i = 0; i < responses.Count; i = i + 1) {
             List<MdnsRecord> recs = MdnsPacket.ParseResponse(responses[i]);
-            DiscoveredService svc = LanDiscoveryClient.AssembleMdnsService(serviceType, recs);
+            DiscoveredService? svc = LanDiscoveryClient.AssembleMdnsService(serviceType, recs);
             if (svc != null) { result.Add(svc); }
         }
         return result;
@@ -114,7 +114,7 @@ public class LanDiscoveryClient {
         byte[] query = SsdpPacket.BuildMSearchBytes(searchTarget, mx);
         List<byte[]> responses = this.QueryMulticast(LanDiscoveryClient.SsdpGroupIp, LanDiscoveryClient.SsdpPort, query, timeoutMs);
         for (int i = 0; i < responses.Count; i = i + 1) {
-            SsdpMessage msg = SsdpPacket.ParseBytes(responses[i]);
+            SsdpMessage? msg = SsdpPacket.ParseBytes(responses[i]);
             if (msg != null && (msg.Location.Length > 0 || msg.Usn.Length > 0)) {
                 DiscoveredService svc = new DiscoveredService(
                     "ssdp",
@@ -134,18 +134,18 @@ public class LanDiscoveryClient {
         return await Task.Run(() => this.DiscoverMdns(serviceType, timeoutMs));
     }
 
-    public async List<DiscoveredService> DiscoverSsdpAsync(string searchTarget = "ssdp:all", int timeoutMs = 1500) {
+    public async List<DiscoveredService>? DiscoverSsdpAsync(string searchTarget = "ssdp:all", int timeoutMs = 1500) {
         return await Task.Run(() => this.DiscoverSsdp(searchTarget, timeoutMs));
     }
 
-    private static DiscoveredService AssembleMdnsService(string serviceType, List<MdnsRecord> recs) {
+    private static DiscoveredService? AssembleMdnsService(string serviceType, List<MdnsRecord> recs) {
         if (recs == null || recs.Count == 0) { return null; }
         string instance = "";
         string host = "";
         string ip = "";
         int port = 0;
-        Dict<string, string> firstTxt = null;
-        Dict<string, string> mergedTxt = null;
+        Dict<string, string>? firstTxt = null;
+        Dict<string, string>? mergedTxt = null;
         int cnt = recs.Count;
         for (int i = 0; i < cnt; i = i + 1) {
             MdnsRecord r = recs[i];

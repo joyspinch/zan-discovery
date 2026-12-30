@@ -109,12 +109,12 @@ public class SsdpPacket {
         return sb.ToString();
     }
 
-    public static SsdpMessage ParseBytes(byte[] raw) {
+    public static SsdpMessage? ParseBytes(byte[] raw) {
         if (raw == null || raw.Length == 0 || raw.Length > SsdpPacket.MaxMessageBytes) { return null; }
         return SsdpPacket.ParseCore((nint)raw, raw.Length);
     }
 
-    public static SsdpMessage Parse(string raw) {
+    public static SsdpMessage? Parse(string raw) {
         if (raw == null || raw.Length == 0 || raw.Length > SsdpPacket.MaxMessageBytes) { return null; }
         return SsdpPacket.ParseCore((nint)raw, raw.Length);
     }
