@@ -272,7 +272,12 @@ public class MdnsPacket {
                 } else {
                     int b = (int)NativeMemory.ReadUnaligned<byte>(sp + (nint)i);
                     if (b >= 48 && b <= 57) {
-                        cur = cur * 10 + (b - 48);
+                        if (cur <= 255) {
+                            cur = cur * 10 + (b - 48);
+                            if (cur > 255) { valid = false; }
+                        } else {
+                            valid = false;
+                        }
                         hasDigit = true;
                     } else {
                         valid = false;
@@ -380,9 +385,9 @@ public class MdnsPacket {
     }
 
     private static int ReadI32At(nint pp, int pos) {
-        return ((int)NativeMemory.ReadUnaligned<byte>(pp + (nint)pos) << 24)
+        return unchecked(((int)NativeMemory.ReadUnaligned<byte>(pp + (nint)pos) << 24)
             | ((int)NativeMemory.ReadUnaligned<byte>(pp + (nint)(pos + 1)) << 16)
             | ((int)NativeMemory.ReadUnaligned<byte>(pp + (nint)(pos + 2)) << 8)
-            | (int)NativeMemory.ReadUnaligned<byte>(pp + (nint)(pos + 3));
+            | (int)NativeMemory.ReadUnaligned<byte>(pp + (nint)(pos + 3)));
     }
 }
